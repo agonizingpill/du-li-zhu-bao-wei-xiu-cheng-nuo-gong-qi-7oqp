@@ -6,6 +6,7 @@ from domain.pieces_model import pieces
 from domain.bench_steps_model import bench_steps
 from domain.lead_windows_model import lead_windows
 from domain.promise_tickets_model import promise_tickets
+from domain.seal_scope import sibling_pieces
 
 
 def add_operation(conn, user, data):
@@ -13,8 +14,9 @@ def add_operation(conn, user, data):
     need(data.operation in {'镶石拆装','抛光','整形'} and 10 <= data.minutes <= 180,'工序或工台分钟无效')
     need(not any(row['piece'] == piece['code'] and row['operation'] == data.operation for row in scan(conn,bench_steps)),
          '一件饰件的同类工序只能登记一次')
-    need(not any(row['piece'] == piece['code'] and row['state'] == '现行' for row in scan(conn,promise_tickets)),
-         '已签发的工艺清单不能改动')
+    family = set([piece['code']] + sibling_pieces(conn, piece['code']))
+    need(not any(row['piece'] in family and row['state'] == '现行' for row in scan(conn,promise_tickets)),
+         '同组已有现行票，工艺清单不能改动')
     return insert(conn,bench_steps,**data.model_dump())
 
 

@@ -10,6 +10,7 @@
 - 工序与双见证 `bench_steps`，字段为 `piece`（饰件编号）、`operation`（工序）、`minutes`（工台分钟）、`first_witness`（第一见证）、`second_witness`（第二见证）。模型约束位于 `backend/domain/bench_steps_model.py`，规则位于 `bench_steps_service.py`。
 - 工期区间 `lead_windows`，字段为 `piece`（饰件编号）、`backlog`（当前排队单数）、`signature`（工序快照）、`lower_days`（P20 日数）、`upper_days`（P80 日数）、`coverage`（留出覆盖）、`evidence`（模型计算）。模型约束位于 `backend/domain/lead_windows_model.py`，规则位于 `lead_windows_service.py`。
 - 客户承诺票 `promise_tickets`，字段为 `piece`（饰件编号）、`estimate`（换算凭证）、`bench`（工台）、`start_day`（开工日）、`end_day`（承诺最晚日）、`state`（状态）、`previous`（上一张票）、`reason`（修订原因）。模型约束位于 `backend/domain/promise_tickets_model.py`，规则位于 `promise_tickets_service.py`。
+- 封签合组 `seal_groups`（组头）、`seal_group_members`（组内封签）、`seal_differences`（判异台账）、`seal_suggestions`（合组建议）、`seal_epoch`（全局结构代次）。换袋后用新封签再签收的同一饰件，按封袋描述、总重、贵重石数建相似度模型（`seal_similarity.py`），推荐疑似同件由班长确认合组。模型约束位于 `backend/domain/seal_groups_model.py`，规则位于 `seal_groups_service.py`。
 
 团队为模拟的7 人维修部，为门店收进的戒托等饰件安排工作台。
 
@@ -55,6 +56,7 @@ Compose 运行 Nginx、Python FastAPI、独立 Redis 消费进程、SQL 数据�
 | 工序与双见证 | `/bench_steps` /bench_steps/add-operation，/bench_steps/witness-stone | `frontend/src/pages/bench_steps.js` |
 | 工期区间 | `/lead_windows` /lead_windows/fit-window，/lead_windows/save-window | `frontend/src/pages/lead_windows.js` |
 | 客户承诺票 | `/promise_tickets` /promise_tickets/issue-ticket，/promise_tickets/revise-ticket | `frontend/src/pages/promise_tickets.js` |
+| 封签合组与同件判定 | `/seal_groups` /seal_groups/recommend，/seal_groups/merge-groups，/seal_groups/mark-different，/seal_groups/save-suggestion | `frontend/src/pages/seal_groups.js` |
 
 SQL 实体与约束在 `backend/domain` 下维护。前端使用原生 ES modules。核心算子为 QuantileRegressor。两个线性 QuantileRegressor 分别拟合 0.2 和 0.8。110 条训练、末 30 条留出；分别报告损失和区间覆盖，另记预测顺序交叉次数。
 
@@ -67,3 +69,13 @@ SQL 实体与约束在 `backend/domain` 下维护。前端使用原生 ES module
 工台 A/B 每个日历日仅接受一张现行票。签发区间从开工日开始，用 P80 日数折成闭区间。模型采用小店历史中的总工台分钟、饰件总重、贵重石数、排队单数，签发前复核工序快照和贵重石见证。日期重叠或重复签发返回明确原因。重排保留前序票编号、修订理由和原窗口，只有新窗口满足全部规则后同时更新状态。日期占用条和分位范围条直接读取后端记录。
 
 演示文案不含个人姓名、地址、付款或实物运输信息。三个角色状态映射分别见 `backend/core/roles.py` 与 `frontend/src/store.js`；市面实际工期以诊断和双方约定为准。
+
+### 封签合组与同件判定规则
+
+换袋后同一饰件可能用新封签再签收。签收页面以封袋描述、总重、贵重石数三项可复核字段计算确定性相似度（描述做去标点二元组 Jaccard，重量按 8% 容差衰减，石数按差距衰减），推荐疑似同件封签，自动排除同组成员与所在组已判异的对象。
+
+- 合组由班长（reviewer）确认。两组之间只要有任意一对封签已判为不同件，或两组各有一张现行承诺票，合组即退回并给出明确原因。
+- 同组共用一张现行承诺票：组内任一饰件已有现行票时，组内不能再签发第二张；无票一方并入有票组后继续共用该票。镶石见证仍以各封签原收件封签为准，不因子组而改变。
+- 同组的两袋不能再判异；判异只登记在不同组（或未合组）的封签之间，且不可重复。
+- 合组或判异落账后，涉及封签的待确认建议一律置为失效，并推进全局结构代次 `seal_epoch`，前端须按新组重算推荐。
+- 并发控制：合组、判异与承诺票签发共用同一把事务咨询锁（`GROUP_LOCK` 与票号锁），所有写操作先取锁、再以 `with_for_update` 行锁复核；建议携带生成时代次，后落账一方发现代次已变即按新状态退回，提示重算。

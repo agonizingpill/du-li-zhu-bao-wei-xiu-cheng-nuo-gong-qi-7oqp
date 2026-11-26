@@ -9,6 +9,8 @@ from domain.bench_steps_model import bench_steps
 from domain.lead_windows_model import lead_windows
 from domain.pieces_model import pieces
 from domain.promise_tickets_model import promise_tickets
+from domain.seal_groups_service import GROUP_LOCK
+from domain.seal_scope import sibling_pieces
 
 BENCHES = {'BENCH-A', 'BENCH-B'}
 
@@ -20,8 +22,9 @@ def scope_for(conn,piece):
 
 
 def issue_ticket(conn,data,previous=None,reason=None):
-    # All publications take the same short transaction lock before checking bench occupancy.
+    # 合组、判异、签票共用同一把业务锁：后落账的一方按新状态复核。
     conn.execute(text('SELECT pg_advisory_xact_lock(108812)'))
+    conn.execute(text('SELECT pg_advisory_xact_lock(:key)'), {'key': GROUP_LOCK})
     estimate = get(conn,lead_windows,data.estimate,lock=True)
     piece = get(conn,pieces,estimate['piece'],lock=True)
     operations,signature = scope_for(conn,piece)
@@ -31,12 +34,14 @@ def issue_ticket(conn,data,previous=None,reason=None):
             first,second = row['first_witness'],row['second_witness']
             need(first and second and first != second,'贵重石拆装需要两名不同账号见证')
     tickets = scan(conn,promise_tickets)
-    active = next((row for row in tickets if row['piece']==piece['code'] and row['state']=='现行'),None)
+    # 同组共用一张现行票：把同组其他封签视为同一主体。
+    family = sorted(set([piece['code']] + sibling_pieces(conn, piece['code'])))
+    active = next((row for row in tickets if row['piece'] in family and row['state']=='现行'),None)
     if previous:
         need(active and active['code']==previous,'请选择该饰件当前承诺票')
         need(reason and len(reason.strip())>=5,'重排须说明具体原因')
     else:
-        need(active is None,'饰件已有现行承诺')
+        need(active is None,'该封签同组已有现行承诺，一组共用一张现行票')
     need(not any(row['estimate']==data.estimate for row in tickets),'同一估算凭证只允许签发一次')
     need(data.bench in BENCHES,'请选择存在的金工工台')
     try:
